@@ -48,7 +48,7 @@ function createMockImplServer(selfId, selfName) {
   const subscribers = []
   const sentMessages = []
   const deletedMessages = []
-  const logger = makeLogger(`MockImpl:${selfId}`, "OFF")
+  const logger = makeLogger(`MockImpl_${selfId}`, "OFF")
 
   const handlers = {
     getSelfInfo: () => ({ id: selfId, name: selfName }),
@@ -158,18 +158,37 @@ for (const bridgeType of ["Socket", "WebSocket"]) {
               },
             )
 
-      if (bridgeType === "WebSocket") {
-        await srv.listen()
-      } else {
-        await srv.listen(`tcp://127.0.0.1:${port}`)
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (bridgeType === "WebSocket") {
+            await srv.listen()
+          } else {
+            await srv.listen(`tcp://127.0.0.1:${port}`)
+          }
+          return srv
+        } catch (err) {
+          if (err?.code === "EADDRINUSE" && attempt < 12) {
+            await new Promise(r => setTimeout(r, 60))
+            continue
+          }
+          throw err
+        }
       }
-      return srv
     }
 
     try {
       await impl1.server.listen(`tcp://127.0.0.1:${impl1Port}`)
       await impl2.server.listen(`tcp://127.0.0.1:${impl2Port}`)
-      yunzaiServer = await createYunzaiBridgeServer(bridgePort)
+      try {
+        yunzaiServer = await createYunzaiBridgeServer(bridgePort)
+      } catch (err) {
+        if (err?.code !== "EADDRINUSE") throw err
+        const nextPort = await getFreePort()
+        yunzaiServer = await createYunzaiBridgeServer(nextPort)
+        const nextTarget =
+          bridgeType === "WebSocket" ? `ws://127.0.0.1:${nextPort}` : `tcp://127.0.0.1:${nextPort}`
+        project.bridge.updateCredentials(nextTarget, token)
+      }
 
       project = new Project({
         id: ulid(),
@@ -392,7 +411,7 @@ test("adminPlugin enforces permissions and manages plugins safely via createTest
     assert.equal(host.sentMessages.length, 5)
     assert.match(String(host.sentMessages[4].raw.data), /已移除 Yunzai 插件: demo-plugin/)
   } finally {
-    bridge.stop()
+    await bridge.stop()
     await supervisor.stop()
     await host.cleanup()
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
@@ -453,8 +472,9 @@ await bridgeSrv.listen(entry.path)
 
 const httpSrv = http.createServer((req, res) => {
   if (req.url === "/exit") {
-    res.writeHead(200)
+    res.writeHead(200, { Connection: "close" })
     res.end("bye", () => {
+      httpSrv.closeAllConnections?.()
       bridgeSrv.close().finally(() => httpSrv.close(() => process.exit(255)))
     })
     return
@@ -476,6 +496,10 @@ httpSrv.listen(${serverPort}, "127.0.0.1")
         flushDelayMs: 80,
         reconnectDelayMs: 150,
         sendTimeoutMs: 300,
+      },
+      supervisorTuning: {
+        redisProbeTimeoutMs: 80,
+        gracefulExitWaitMs: 3000,
       },
       yunzai: {
         mode: "managed",

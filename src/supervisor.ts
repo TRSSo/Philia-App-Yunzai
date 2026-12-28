@@ -57,6 +57,7 @@ export interface SupervisorTuning {
   initialBackoffMs?: number
   maxBackoffMs?: number
   gracefulExitWaitMs?: number
+  redisProbeTimeoutMs?: number
   philiaRoot?: string
 }
 
@@ -126,6 +127,7 @@ export class YunzaiSupervisor {
   private readonly initialBackoffMs: number
   private readonly maxBackoffMs: number
   private readonly gracefulExitWaitMs: number
+  private readonly redisProbeTimeoutMs?: number
   private readonly philiaRoot: string
 
   constructor(
@@ -140,6 +142,7 @@ export class YunzaiSupervisor {
     this.initialBackoffMs = tuning.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS
     this.maxBackoffMs = tuning.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS
     this.gracefulExitWaitMs = tuning.gracefulExitWaitMs ?? DEFAULT_GRACEFUL_EXIT_WAIT_MS
+    this.redisProbeTimeoutMs = tuning.redisProbeTimeoutMs
     this.philiaRoot = tuning.philiaRoot ?? resolveHostPhiliaRoot()
   }
 
@@ -532,7 +535,7 @@ export class YunzaiSupervisor {
       if (checkBridgePort && (await probeTcpPort(host, checkBridgePort, 400))) {
         return true
       }
-      await this.sleepInterruptible(200)
+      await new Promise(resolve => setTimeout(resolve, 150))
     }
     return false
   }
@@ -563,15 +566,16 @@ export class YunzaiSupervisor {
     this.crashLoopTripped = false
     this.lastError = null
 
+    const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(
+      this.config.redis_host.trim().toLowerCase(),
+    )
+    const probeTimeout = this.redisProbeTimeoutMs ?? (isLoopback ? 350 : 1200)
     const redisReachable = await probeTcpPort(
       resolveConnectHost(this.config.redis_host),
       this.config.redis_port,
-      1200,
+      probeTimeout,
     )
     if (!redisReachable) {
-      const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(
-        this.config.redis_host.trim().toLowerCase(),
-      )
       if (isLoopback) {
         this.logger.info(
           `本地 Redis (${this.config.redis_host}:${this.config.redis_port}) 尚未监听，将交由 TRSS-Yunzai 按配置尝试拉起 ${this.config.redis_path}`,
@@ -778,10 +782,11 @@ export class YunzaiSupervisor {
     let exitSignalDelivered = false
     try {
       const headers = this.lastPreseed?.serverAuth
-      await fetch(`http://127.0.0.1:${this.config.server_port}/exit`, {
+      const res = await fetch(`http://127.0.0.1:${this.config.server_port}/exit`, {
         ...(headers ? { headers } : {}),
         signal: AbortSignal.timeout(1200),
       })
+      await res.arrayBuffer().catch(() => {})
       exitSignalDelivered = true
     } catch (err) {
       if (!isConnRefusedError(err)) {

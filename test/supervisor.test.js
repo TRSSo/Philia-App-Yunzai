@@ -47,8 +47,9 @@ console.log("\x1b[36m[TRSSYz]\x1b[0m Mock Yunzai booting on port ${serverPort} a
 const srv = http.createServer((req, res) => {
   if (req.url === "/exit") {
     console.log("Received /exit graceful shutdown")
-    res.writeHead(200)
+    res.writeHead(200, { Connection: "close" })
     res.end("ok", () => {
+      srv.closeAllConnections?.()
       srv.close(() => process.exit(255))
     })
     return
@@ -56,10 +57,18 @@ const srv = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "application/json" })
   res.end('{"ready":true}')
 })
+srv.on("error", err => {
+  if (err?.code === "EADDRINUSE") {
+    setTimeout(() => srv.listen(${serverPort}, "127.0.0.1"), 60)
+    return
+  }
+  throw err
+})
 srv.listen(${serverPort}, "127.0.0.1", () => {
   console.log("Mock Yunzai HTTP ready")
 })
 `
+  await fs.writeFile(path.join(tmpDir, "package.json"), '{"type":"module"}\n', "utf8")
   await fs.writeFile(path.join(tmpDir, "app.js"), mockAppJs, "utf8")
 
   const cfg = validateYunzaiConfig(
@@ -78,6 +87,7 @@ srv.listen(${serverPort}, "127.0.0.1", () => {
     initialBackoffMs: 100,
     maxBackoffMs: 300,
     gracefulExitWaitMs: 3000,
+    redisProbeTimeoutMs: 80,
   })
 
   try {
@@ -130,6 +140,7 @@ test("YunzaiSupervisor honors exit code 0 in-app restart, exit code 255 stop, an
   )
 
   try {
+    await fs.writeFile(path.join(tmpDir, "package.json"), '{"type":"module"}\n', "utf8")
     // 1. Exit 0 on run 1 (simulating Windows `#重启`) -> respawns cleanly on run 2 -> exits 255 (`#停止`) -> stops cleanly without tripping crash-loop!
     const counterFile0Then255 = path.join(tmpDir, "runs0_255.txt")
     await fs.writeFile(
@@ -148,6 +159,7 @@ process.exit(next === 1 ? 0 : 255)
       maxBackoffMs: 100,
       maxCrashesInWindow: 2,
       gracefulExitWaitMs: 500,
+      redisProbeTimeoutMs: 80,
     })
     await sup255.start()
     await waitFor(
@@ -179,6 +191,7 @@ process.exit(1)
       maxCrashesInWindow: 3,
       crashWindowMs: 10_000,
       gracefulExitWaitMs: 500,
+      redisProbeTimeoutMs: 80,
     })
     await supCrash.start()
     await waitFor(() => supCrash.snapshot().crashLoopTripped, {
@@ -194,7 +207,8 @@ process.exit(1)
 })
 
 test("YunzaiSupervisor.ensureInstalled clones local git fixtures, links host philia, and updates idempotently across Linux & Windows", async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "philia-yunzai-install-"))
+  const rawTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "philia-yunzai-install-"))
+  const tmpDir = await fs.realpath(rawTmpDir)
   try {
     const gitEnv = {
       ...process.env,

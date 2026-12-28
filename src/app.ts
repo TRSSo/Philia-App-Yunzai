@@ -21,6 +21,25 @@ import { type SupervisorTuning, YunzaiSupervisor } from "./supervisor.js"
 
 export const DEFAULT_PLUGIN_NAME = "Philia-App-Yunzai"
 
+function normalizeRecordPatternKeys<T>(node: T): T {
+  if (!node || typeof node !== "object") return node
+  if (Array.isArray(node)) return node.map(normalizeRecordPatternKeys) as unknown as T
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    if (k === "patternProperties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const pp: Record<string, unknown> = {}
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        const canonicalKey = pk === "^.*$" ? "^[\\s\\S]*$" : pk
+        pp[canonicalKey] = normalizeRecordPatternKeys(pv)
+      }
+      out[k] = pp
+    } else {
+      out[k] = normalizeRecordPatternKeys(v)
+    }
+  }
+  return out as T
+}
+
 export interface IConfig extends App.IConfig {
   /** 绑定 TypeScript 插件目录名 */
   plugin?: string
@@ -112,7 +131,9 @@ export class Project extends App.Project {
         title: `${name} TypeScript 应用插件配置`,
       },
     }
-    return schema as unknown as ReturnType<typeof App.Project.getConfigSchema>
+    return normalizeRecordPatternKeys(schema) as unknown as ReturnType<
+      typeof App.Project.getConfigSchema
+    >
   }
 
   static override async createConfig(name = DEFAULT_PLUGIN_NAME): Promise<IConfig> {

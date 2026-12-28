@@ -642,7 +642,7 @@ schema:
         opts:
           type: object
           patternProperties:
-            ^.*$: {}
+            ^[\s\S]*$: {}
           title: 底层连接参数
           x-philia:
             title: 底层连接参数

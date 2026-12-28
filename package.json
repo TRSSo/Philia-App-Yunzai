@@ -11,7 +11,7 @@
     "minify": "minify lib",
     "build": "pnpm lint && pnpm compile && pnpm minify",
     "export-schema": "node scripts/export-schema.mjs --check",
-    "test": "node --test --test-concurrency=1 --test-timeout=30000 test/config-preseed.test.js test/bridge-admin.test.js test/supervisor.test.js"
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "philia": "workspace:^",
