@@ -1,0 +1,120 @@
+name: Build and Publish Library
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout host repository
+        uses: actions/checkout@v7
+        with:
+          repository: TRSSo/Philia
+          persist-credentials: false
+
+      - name: Checkout plugin repository
+        uses: actions/checkout@v7
+        with:
+          path: plugin/Philia-App-Yunzai
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        timeout-minutes: 5
+        with:
+          version: latest
+          run_install: true
+
+      - name: Build project
+        timeout-minutes: 5
+        run: |
+          pnpm run build
+          pnpm --dir plugin/Philia-App-Yunzai run build
+
+      - name: Check manifest schema
+        timeout-minutes: 1
+        run: pnpm --dir plugin/Philia-App-Yunzai run export-schema
+
+      - name: Test plugin
+        timeout-minutes: 5
+        run: pnpm --dir plugin/Philia-App-Yunzai test
+
+      - name: Package library
+        if: matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: plugin/Philia-App-Yunzai
+        run: |
+          pnpm pkg delete devDependencies
+          mkdir temp
+          cp -a lib LICENSE package.json philia.yml README.md temp
+          sed '/\/lib/d' .gitignore > temp/.gitignore
+          tar -C temp -cf "$RUNNER_TEMP/lib.tar" .
+
+      - name: Upload library
+        if: matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: library
+          path: ${{ runner.temp }}/lib.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download library
+        uses: actions/download-artifact@v8
+        with:
+          name: library
+          path: ${{ runner.temp }}
+
+      - name: Push to lib branch
+        run: |
+          git config user.name 'GitHub Actions Bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git log -1 --format=%B "$GITHUB_SHA" > "$RUNNER_TEMP/lib-commit-message"
+          if git show-ref --verify --quiet refs/remotes/origin/lib; then
+            git switch -c lib --track origin/lib
+            git rm -r --ignore-unmatch .
+          else
+            git switch --orphan lib
+          fi
+          tar -xf "$RUNNER_TEMP/lib.tar"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -F "$RUNNER_TEMP/lib-commit-message"
+            git push origin HEAD:lib
+          fi
