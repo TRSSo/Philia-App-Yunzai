@@ -51,6 +51,9 @@ export const adminPlugin = new createPlugin(
       lines.push(
         `托管进程: ${sup.state} (PID: ${pidLabel}, 熔断: ${sup.crashLoopTripped ? "是" : "否"}, 上次退出码: ${exitLabel})`,
       )
+      if (sup.lastError) {
+        lines.push(`最近错误: ${sup.lastError}`)
+      }
       const installed = await supervisor.listInstalledPlugins()
       lines.push(
         `已安装 Yunzai 插件 (${installed.length}): ${installed.length > 0 ? installed.join(", ") : "无"}`,

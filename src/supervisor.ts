@@ -27,13 +27,14 @@ import {
   validatePluginName,
 } from "./util.js"
 
-/** Yunzai 主动停止约定退出码（不触发自动重启） */
+/** Yunzai 外部托管模式主动停止约定退出码（不触发自动重启） */
 export const YUNZAI_EXIT_STOP = 255
 
 const DEFAULT_CRASH_WINDOW_MS = 120_000
 const DEFAULT_MAX_CRASHES_IN_WINDOW = 5
 const DEFAULT_INITIAL_BACKOFF_MS = 1_000
 const DEFAULT_MAX_BACKOFF_MS = 30_000
+const DEFAULT_GRACEFUL_EXIT_WAIT_MS = 6_000
 const MAX_LOG_LINES = 200
 
 export type SupervisorState =
@@ -46,6 +47,7 @@ export interface SupervisorSnapshot {
   yunzaiDir: string
   crashLoopTripped: boolean
   lastExitCode: number | null
+  lastError: string | null
   logLineCount: number
 }
 
@@ -54,6 +56,8 @@ export interface SupervisorTuning {
   maxCrashesInWindow?: number
   initialBackoffMs?: number
   maxBackoffMs?: number
+  gracefulExitWaitMs?: number
+  redisProbeTimeoutMs?: number
   philiaRoot?: string
 }
 
@@ -66,6 +70,39 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+function quoteWinCmdArg(arg: string): string {
+  if (!arg) return '""'
+  if (!/[\s"&|<>^()]/.test(arg)) return arg
+  return `"${arg.replace(/"/g, '""')}"`
+}
+
+function buildWinCmdCommandLine(cmd: string, args: string[]): string {
+  const full = [quoteWinCmdArg(cmd), ...args.map(quoteWinCmdArg)].join(" ")
+  return `"${full}"`
+}
+
+async function probeHttpStatus(port: number, timeoutMs = 600): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/status`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    await res.arrayBuffer().catch(() => {})
+    return res.status < 500
+  } catch {
+    return false
+  }
+}
+
+function isConnRefusedError(err: unknown): boolean {
+  const cause = (err as { cause?: { code?: string; errors?: { code?: string }[] } })?.cause
+  const code = (err as { code?: string })?.code ?? cause?.code
+  if (code === "ECONNREFUSED") return true
+  if (Array.isArray(cause?.errors)) {
+    return cause.errors.every(e => e?.code === "ECONNREFUSED")
+  }
+  return false
+}
+
 /**
  * TRSS-Yunzai 自动安装、插件管理与跨平台进程守护器
  */
@@ -74,6 +111,7 @@ export class YunzaiSupervisor {
   state: SupervisorState = "stopped"
   crashLoopTripped = false
   lastExitCode: number | null = null
+  lastError: string | null = null
   lastPreseed?: PreseedResult
 
   private child?: ChildProcess
@@ -88,6 +126,8 @@ export class YunzaiSupervisor {
   private readonly maxCrashesInWindow: number
   private readonly initialBackoffMs: number
   private readonly maxBackoffMs: number
+  private readonly gracefulExitWaitMs: number
+  private readonly redisProbeTimeoutMs?: number
   private readonly philiaRoot: string
 
   constructor(
@@ -101,7 +141,15 @@ export class YunzaiSupervisor {
     this.maxCrashesInWindow = tuning.maxCrashesInWindow ?? DEFAULT_MAX_CRASHES_IN_WINDOW
     this.initialBackoffMs = tuning.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS
     this.maxBackoffMs = tuning.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS
+    this.gracefulExitWaitMs = tuning.gracefulExitWaitMs ?? DEFAULT_GRACEFUL_EXIT_WAIT_MS
+    this.redisProbeTimeoutMs = tuning.redisProbeTimeoutMs
     this.philiaRoot = tuning.philiaRoot ?? resolveHostPhiliaRoot()
+  }
+
+  /** 记录安装或启动阶段的致命错误，供 `/yunzai status` 展示而无需使整个应用端宿主退出 */
+  failWithError(err: unknown): void {
+    this.state = "failed"
+    this.lastError = err instanceof Error ? err.message : String(err)
   }
 
   /** 串行化所有安装/更新/插件变更操作，防止并发 git 或 pnpm 竞态 */
@@ -145,6 +193,7 @@ export class YunzaiSupervisor {
       yunzaiDir: this.yunzaiDir,
       crashLoopTripped: this.crashLoopTripped,
       lastExitCode: this.lastExitCode,
+      lastError: this.lastError,
       logLineCount: this.logBuffer.length,
     }
   }
@@ -162,23 +211,27 @@ export class YunzaiSupervisor {
     return env
   }
 
-  /** 执行外部命令（自动处理 Windows `.cmd` 包装与输出捕获） */
+  /**
+   * 执行外部命令（在 Windows 下通过 `ComSpec /d /s /c` 原生解析 `PATHEXT`，
+   * 同时兼容 `pnpm.exe` 与 `pnpm.cmd`，且不触发 Node 24 `DEP0190` 警告）
+   */
   private runCheckedCommand(cmd: string, args: string[], cwd: string): Promise<void> {
-    const isKnownPkgMgr = /^(pnpm|npm|npx|yarn|corepack)$/i.test(path.basename(cmd, ".exe"))
-    const isWinBatch = process.platform === "win32" && (isKnownPkgMgr || /\.(cmd|bat)$/i.test(cmd))
-    const rawBin =
-      process.platform === "win32" && isKnownPkgMgr && !/\.(cmd|bat|exe)$/i.test(cmd)
-        ? `${cmd}.cmd`
-        : cmd
-    const bin =
-      isWinBatch && rawBin.includes(" ") && !rawBin.startsWith('"') ? `"${rawBin}"` : rawBin
+    const baseName = path.basename(cmd).replace(/\.(exe|cmd|bat)$/i, "")
+    const isKnownPkgMgr = /^(pnpm|npm|npx|yarn|corepack)$/i.test(baseName)
+    const useWinCmd =
+      process.platform === "win32" &&
+      !/\.exe$/i.test(cmd) &&
+      (isKnownPkgMgr || /\.(cmd|bat)$/i.test(cmd))
+
+    const spawnBin = useWinCmd ? process.env.ComSpec || "cmd.exe" : cmd
+    const spawnArgs = useWinCmd ? ["/d", "/s", "/c", buildWinCmdCommandLine(cmd, args)] : args
 
     return new Promise((resolve, reject) => {
-      const proc = spawn(bin, args, {
+      const proc = spawn(spawnBin, spawnArgs, {
         cwd,
         env: this.buildCommandEnv(),
         stdio: ["ignore", "pipe", "pipe"],
-        shell: isWinBatch,
+        windowsVerbatimArguments: useWinCmd,
         windowsHide: true,
       })
 
@@ -220,6 +273,7 @@ export class YunzaiSupervisor {
     return this.runExclusive(async () => {
       const prevState = this.state
       this.state = "installing"
+      this.lastError = null
       try {
         const pkgPath = path.join(this.yunzaiDir, "package.json")
         const hasYunzai = await pathExists(pkgPath)
@@ -293,6 +347,9 @@ export class YunzaiSupervisor {
         }
 
         return await this.preseedConfigs()
+      } catch (err) {
+        this.failWithError(err)
+        throw err
       } finally {
         if (this.state === "installing") {
           this.state = prevState === "installing" ? "stopped" : prevState
@@ -454,7 +511,10 @@ export class YunzaiSupervisor {
     })
   }
 
-  /** 等待 Yunzai 桥接端口或 HTTP 服务端口就绪 */
+  /**
+   * 等待 Yunzai HTTP `/status`（在 TRSS-Yunzai 中仅于全部插件及 Philia-Plugin 加载完毕、`stat.online === 2` 后放行）
+   * 或桥接监听端口就绪。优先探测 HTTP `/status` 以避免裸 TCP 端口探测触发 `Connect.Socket.Server` 空连接报错。
+   */
   async waitForReady(timeoutMs = this.config.startup_timeout_secs * 1000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     const endpoints = resolveBridgeEndpoints(this.config)
@@ -468,14 +528,14 @@ export class YunzaiSupervisor {
           : undefined
 
     while (Date.now() < deadline && !this.stopRequested) {
-      if (!this.child && this.state === "failed") return false
-      if (checkBridgePort && (await probeTcpPort(host, checkBridgePort, 500))) {
+      if (!this.child && (this.state === "failed" || this.state === "stopped")) return false
+      if (await probeHttpStatus(this.config.server_port, 500)) {
         return true
       }
-      if (await probeTcpPort("127.0.0.1", this.config.server_port, 500)) {
+      if (checkBridgePort && (await probeTcpPort(host, checkBridgePort, 400))) {
         return true
       }
-      await this.sleepInterruptible(200)
+      await new Promise(resolve => setTimeout(resolve, 150))
     }
     return false
   }
@@ -504,16 +564,18 @@ export class YunzaiSupervisor {
     this.stopRequested = false
     this.restartRequested = false
     this.crashLoopTripped = false
+    this.lastError = null
 
+    const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(
+      this.config.redis_host.trim().toLowerCase(),
+    )
+    const probeTimeout = this.redisProbeTimeoutMs ?? (isLoopback ? 350 : 1200)
     const redisReachable = await probeTcpPort(
       resolveConnectHost(this.config.redis_host),
       this.config.redis_port,
-      1200,
+      probeTimeout,
     )
     if (!redisReachable) {
-      const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(
-        this.config.redis_host.trim().toLowerCase(),
-      )
       if (isLoopback) {
         this.logger.info(
           `本地 Redis (${this.config.redis_host}:${this.config.redis_port}) 尚未监听，将交由 TRSS-Yunzai 按配置尝试拉起 ${this.config.redis_path}`,
@@ -534,6 +596,7 @@ export class YunzaiSupervisor {
   /** 请求重启托管进程（若已熔断或停止则重新拉起） */
   async restart(): Promise<void> {
     this.crashLoopTripped = false
+    this.lastError = null
     if (!this.loopPromise) {
       await this.start()
       return
@@ -556,14 +619,19 @@ export class YunzaiSupervisor {
     this.state = "stopped"
   }
 
-  private resolveSpawnSpec(): { command: string; args: string[] } {
+  /**
+   * 默认以 `node app.js start` 启动 TRSS-Yunzai，激活其原生 `global.start_type = "external"` 外部托管协议：
+   * - `#停止` / `GET /exit` 退出码为 `255`（正常停机，不自动拉起）
+   * - Windows `#重启` 退出码为 `0`（由本守护器原地拉起，不弹出多余独立终端窗口）
+   */
+  resolveSpawnSpec(): { command: string; args: string[] } {
     const custom = this.config.node_cmd?.trim()
     if (custom) {
       const tokens = splitCommandLine(custom)
       if (tokens.length === 0) throw TypeError("node_cmd 解析结果为空")
       return { command: tokens[0], args: tokens.slice(1) }
     }
-    return { command: process.execPath, args: ["app.js"] }
+    return { command: process.execPath, args: ["app.js", "start"] }
   }
 
   private async superviseLoop(): Promise<void> {
@@ -579,6 +647,7 @@ export class YunzaiSupervisor {
       try {
         exitCode = await this.spawnAndWait(command, args)
       } catch (err) {
+        this.lastError = err instanceof Error ? err.message : String(err)
         this.logger.error("启动 TRSS-Yunzai 进程失败:", err)
         if (this.stopRequested) break
         await this.sleepInterruptible(backoffMs)
@@ -593,15 +662,23 @@ export class YunzaiSupervisor {
       if (this.restartRequested) {
         this.restartRequested = false
         backoffMs = this.initialBackoffMs
-        await this.sleepInterruptible(250)
+        await this.sleepInterruptible(200)
         continue
       }
 
-      // 正常退出（0 或 Yunzai 外部守护退出码 255）不再自动重启
-      if (exitCode === 0 || exitCode === YUNZAI_EXIT_STOP) {
-        this.logger.info(`TRSS-Yunzai 进程已正常退出 (code=${exitCode})`)
+      // 外部守护退出码 255 表示用户主动执行 #停止 / 停机，不再自动拉起
+      if (exitCode === YUNZAI_EXIT_STOP) {
+        this.logger.info(`TRSS-Yunzai 进程已按停止指令退出 (code=${exitCode})`)
         this.state = "stopped"
         return
+      }
+
+      // 退出码 0 在 external 托管模式下对应应用内主动请求重启（如 Windows #重启），不计入崩溃熔断
+      if (exitCode === 0) {
+        this.logger.info("TRSS-Yunzai 进程请求重启 (code=0)，正在重新拉起...")
+        backoffMs = this.initialBackoffMs
+        await this.sleepInterruptible(200)
+        continue
       }
 
       const now = Date.now()
@@ -618,6 +695,7 @@ export class YunzaiSupervisor {
       if (crashTimestamps.length >= this.maxCrashesInWindow) {
         this.crashLoopTripped = true
         this.state = "failed"
+        this.lastError = `${Math.round(this.crashWindowMs / 1000)}s 内连续异常退出 ${crashTimestamps.length} 次 (exit=${exitCode})`
         this.logger.error(
           `TRSS-Yunzai 在 ${Math.round(this.crashWindowMs / 1000)}s 内连续异常退出 ${crashTimestamps.length} 次（最后退出码 ${exitCode}），已触发崩溃熔断；修复后可执行 /yunzai start 恢复`,
         )
@@ -675,7 +753,7 @@ export class YunzaiSupervisor {
 
   /**
    * 优雅关闭 TRSS-Yunzai 子进程树：
-   * 1. 优先请求 Yunzai `GET /exit` 触发 `Bot.exitEvent()` 与 `redis.save()`；
+   * 1. 优先请求 Yunzai `GET /exit` 触发 `Bot.exitEvent()` 与 `redis.save()`（若 HTTP 端口未监听则立即回退信号终止）；
    * 2. 超时后在 Unix 发送进程组 `-pid` SIGTERM -> SIGKILL，在 Windows 执行 `taskkill /T /F /PID`。
    */
   private async terminateChild(): Promise<void> {
@@ -700,16 +778,26 @@ export class YunzaiSupervisor {
         child.once("close", onClose)
       })
 
-    // 1. 尝试调用 Yunzai HTTP /exit 优雅退出钩子
+    // 1. 尝试调用 Yunzai HTTP /exit 优雅退出钩子（Yunzai serverExit 在关闭前不返回响应体，因此非 ECONNREFUSED 均视为已送达）
+    let exitSignalDelivered = false
     try {
       const headers = this.lastPreseed?.serverAuth
-      await fetch(`http://127.0.0.1:${this.config.server_port}/exit`, {
+      const res = await fetch(`http://127.0.0.1:${this.config.server_port}/exit`, {
         ...(headers ? { headers } : {}),
         signal: AbortSignal.timeout(1200),
       })
-    } catch {}
+      await res.arrayBuffer().catch(() => {})
+      exitSignalDelivered = true
+    } catch (err) {
+      if (!isConnRefusedError(err)) {
+        exitSignalDelivered = true
+      }
+    }
 
-    if (await waitExit(2500)) return
+    if (exitSignalDelivered && (await waitExit(this.gracefulExitWaitMs))) {
+      return
+    }
+    if (child.exitCode !== null) return
 
     // 2. 平台级进程树终止
     if (process.platform === "win32" && pid) {

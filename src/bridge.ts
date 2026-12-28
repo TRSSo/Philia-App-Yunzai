@@ -1,3 +1,4 @@
+import type { Socket as NetSocket } from "node:net"
 import * as Connect from "philia/connect"
 import type { Client, type as ConnectType } from "philia/connect/common"
 import type { Logger } from "philia/logger"
@@ -9,6 +10,18 @@ import { resolveBridgeEndpoints, type YunzaiConfig } from "./config.js"
 import { redactEndpoint } from "./util.js"
 
 const MAX_PENDING_EVENTS = 256
+const DEFAULT_FLUSH_DELAY_MS = 150
+const DEFAULT_RECONNECT_DELAY_MS = 1000
+const DEFAULT_SEND_TIMEOUT_MS = 1200
+
+export interface BridgeTuning {
+  /** `receiveEvent` 响应返回后冲刷缓冲事件的延迟毫秒数（确保下游 `await bot.login()` 完成后再投递） */
+  flushDelayMs?: number
+  /** 首次建连失败后的重连间隔毫秒数 */
+  reconnectDelayMs?: number
+  /** RPC 握手与单次发送超时毫秒数（断线重连亦以此作为初始退避基准） */
+  sendTimeoutMs?: number
+}
 
 export interface BotBridgeSessionInfo {
   selfId: string
@@ -32,7 +45,24 @@ export interface BridgeSnapshot {
   metrics: BridgeMetrics
 }
 
-class BotBridgeSession {
+function isClientTransportReady(
+  client?: Connect.Socket.Client | Connect.WebSocket.Client,
+): boolean {
+  if (!client?.open) return false
+  const raw = client.event as unknown as
+    | (Partial<NetSocket> & { readyState?: string | number })
+    | undefined
+  if (!raw) return false
+  if (typeof raw.readyState === "number") {
+    // WebSocket.OPEN === 1
+    return raw.readyState === 1
+  }
+  if (raw.destroyed || raw.writable === false) return false
+  if (typeof raw.readyState === "string" && raw.readyState !== "open") return false
+  return true
+}
+
+export class BotBridgeSession {
   readonly activePeers = new Set<Client>()
   readonly eventHandle: ProtocolEventHandle
   bridgeClient?: Connect.Socket.Client | Connect.WebSocket.Client
@@ -69,7 +99,7 @@ class BotBridgeSession {
         this.flushTimer = setTimeout(() => {
           this.flushTimer = undefined
           this.flushPending()
-        }, 30)
+        }, this.bridge.flushDelayMs)
         this.flushTimer.unref()
         return list
       },
@@ -90,8 +120,8 @@ class BotBridgeSession {
 
     const opts: ConnectType.Options = {
       ...(token ? { access_token: token } : {}),
-      reconnect: 1000,
-      timeout: { send: 1200, wait: 60_000, idle: 300_000 },
+      reconnect: this.bridge.reconnectDelayMs,
+      timeout: { send: this.bridge.sendTimeoutMs, wait: 60_000, idle: 300_000 },
       meta: {
         id: ulid(),
         name: `Philia-App-Yunzai:${this.upstream.self.id}`,
@@ -124,7 +154,12 @@ class BotBridgeSession {
     const cloned = normalizeEvent({ ...rawEvent })
     delete (cloned as { seq?: number }).seq
 
-    if (this.subscribed && this.bridgeClient?.open && this.activePeers.size > 0) {
+    if (
+      this.subscribed &&
+      !this.flushTimer &&
+      isClientTransportReady(this.bridgeClient) &&
+      this.activePeers.size > 0
+    ) {
       this.bridge.metrics.txEvents++
       this.eventHandle.handle(cloned)
       return
@@ -138,7 +173,13 @@ class BotBridgeSession {
   }
 
   private flushPending(): void {
-    if (!this.subscribed || !this.bridgeClient?.open || this.pendingEvents.length === 0) return
+    if (
+      !this.subscribed ||
+      !isClientTransportReady(this.bridgeClient) ||
+      this.pendingEvents.length === 0
+    ) {
+      return
+    }
     const batch = this.pendingEvents.splice(0, this.pendingEvents.length)
     for (const ev of batch) {
       this.bridge.metrics.txEvents++
@@ -147,36 +188,53 @@ class BotBridgeSession {
   }
 
   reconnect(): void {
-    this.closeClient()
+    this.closeClientForce()
     if (!this.stopped) {
       this.start()
     }
   }
 
-  private closeClient(): void {
+  private detachClient(): Connect.Socket.Client | Connect.WebSocket.Client | undefined {
     clearTimeout(this.flushTimer)
     this.flushTimer = undefined
     const cli = this.bridgeClient
     this.bridgeClient = undefined
     this.subscribed = false
     this.activePeers.clear()
+    return cli
+  }
+
+  private closeClientForce(): void {
+    const cli = this.detachClient()
     if (cli) {
       cli.prepareClose()
       cli.forceClose()
     }
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.stopped = true
     this.pendingEvents.length = 0
-    this.closeClient()
+    const cli = this.detachClient()
+    if (cli) {
+      await Promise.race([
+        cli.close().catch(() => {}),
+        new Promise<void>(resolve => {
+          const t = setTimeout(() => {
+            cli.forceClose()
+            resolve()
+          }, 250)
+          t.unref()
+        }),
+      ])
+    }
   }
 
   snapshot(): BotBridgeSessionInfo {
     return {
       selfId: String(this.upstream.self.id),
       selfName: String(this.upstream.self.name ?? this.upstream.self.id),
-      open: Boolean(this.bridgeClient?.open),
+      open: isClientTransportReady(this.bridgeClient),
       subscribed: this.subscribed,
       queuedEvents: this.pendingEvents.length,
     }
@@ -196,6 +254,9 @@ export class YunzaiBridge {
     reconnects: 0,
     droppedEvents: 0,
   }
+  readonly flushDelayMs: number
+  readonly reconnectDelayMs: number
+  readonly sendTimeoutMs: number
   clientTarget: string
   accessToken?: string
   private started = false
@@ -203,10 +264,14 @@ export class YunzaiBridge {
   constructor(
     public config: YunzaiConfig,
     public logger: Logger,
+    tuning: BridgeTuning = {},
   ) {
     const endpoints = resolveBridgeEndpoints(config)
     this.clientTarget = endpoints.clientTarget
     this.accessToken = config.bridge_token?.trim() || undefined
+    this.flushDelayMs = Math.max(20, tuning.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS)
+    this.reconnectDelayMs = Math.max(50, tuning.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS)
+    this.sendTimeoutMs = Math.max(100, tuning.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS)
   }
 
   /** 更新桥接目标与鉴权令牌（由托管模式 preseed 完成后注入） */
@@ -226,12 +291,11 @@ export class YunzaiBridge {
     }
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.started = false
-    for (const session of this.sessions.values()) {
-      session.stop()
-    }
+    const list = [...this.sessions.values()]
     this.sessions.clear()
+    await Promise.allSettled(list.map(session => session.stop()))
   }
 
   attachUpstream(ctx: BaseContext): void {
@@ -252,7 +316,7 @@ export class YunzaiBridge {
     const session = this.sessions.get(client)
     if (!session) return
     this.sessions.delete(client)
-    session.stop()
+    void session.stop()
   }
 
   forwardEvent(client: Client, event: Philia.Event.Event, fallbackCtx?: BaseContext): void {

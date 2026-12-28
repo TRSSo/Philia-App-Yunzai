@@ -13,7 +13,7 @@
 - **跨平台进程守护与优雅退出**：
   - 自动探测 Redis 连通性、剥离 ANSI 控制符转发子进程日志并维护内存环形日志缓冲区（可通过 `/yunzai logs` 实时查看）。
   - 停止或重启时优先请求 Yunzai `GET /exit` 触发 `Bot.exitEvent()` 与 `redis.save()`，超时后在 Unix 按进程组（`-pid`）发送 `SIGTERM -> SIGKILL`、在 Windows 执行 `taskkill /T /F` 彻底清理子进程树。
-  - 支持指数退避自动重启（`1s -> 30s`）、识别退出码 `0` / `255` 正常停机，以及 `120s` 内连续崩溃 `5` 次自动熔断保护。
+  - 支持指数退避自动重启（`1s -> 30s`）、原生对接 TRSS-Yunzai `external` 守护协议（识别 `#停止` 退出码 `255` 正常停机、Windows `#重启` 退出码 `0` 原地无缝拉起），以及 `120s` 内连续崩溃 `5` 次自动熔断保护。
 - **内置聊天管理指令（`/yunzai` 或 `/云崽`）**：
   - 高优先级（`-50`）拦截管理命令，即使下游 Yunzai 正在安装、已停止或触发熔断，仍可直接在聊天中查看状态、读取日志、安装/更新插件或恢复进程。
 
@@ -31,8 +31,8 @@ pnpm --dir plugin/Philia-App-Yunzai run build
 
 ```yaml
 id: 01JSRP00000000000000000001
-name: Yunzai
-plugin: philia-app-yunzai
+name: Philia-App-Yunzai
+plugin: Philia-App-Yunzai
 command:
   prefix: "/"
   split: " "
