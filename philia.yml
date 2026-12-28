@@ -1,0 +1,772 @@
+# yaml-language-server: $schema=https://p.trss.me/schema/philia-manifest.schema.json
+name: philia-app-yunzai
+displayName: TRSS-Yunzai 应用端
+runtime: typescript
+type: app
+role: app
+entry: ./lib/app.js
+homepage: https://p.trss.me
+repository: https://github.com/TRSSo/Philia-App-Yunzai
+desc: TRSS-Yunzai 自动安装、进程守护与原生 Philia 协议桥接插件（支持托管与外部模式）
+description: TRSS-Yunzai 自动安装、进程守护与原生 Philia 协议桥接插件（支持托管与外部模式）
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  title: Philia-App-Yunzai TypeScript 应用插件配置
+  required:
+    - id
+    - name
+    - command
+    - yunzai
+    - philia
+  properties:
+    id:
+      type: string
+      minLength: 1
+      format: ulid
+      title: 项目实例 ID
+      x-philia:
+        autoGenerate: ulid
+        order: 1
+        readonly: true
+        title: 项目实例 ID
+        widget: hidden
+    name:
+      type: string
+      minLength: 1
+      default: Philia-App-Yunzai
+      title: 应用插件名称
+      x-philia:
+        order: 2
+        readonly: true
+        skipInWizard: true
+        title: 应用插件名称
+    plugin:
+      type: string
+      default: Philia-App-Yunzai
+      title: 绑定 TypeScript 插件目录名
+      x-philia:
+        omitIfEmpty: true
+        order: 3
+        readonly: true
+        skipInWizard: true
+        title: 绑定 TypeScript 插件目录名
+    command:
+      type: object
+      required:
+        - prefix
+        - split
+      properties:
+        prefix:
+          type: string
+          default: /
+          title: 命令前缀
+          x-philia:
+            title: 命令前缀
+            prompt: "请输入命令前缀:"
+            widget: text
+            group: 命令插件配置
+            order: 10
+        split:
+          type: string
+          default: " "
+          title: 命令分隔符
+          x-philia:
+            title: 命令分隔符
+            prompt: "请输入命令分隔符:"
+            widget: text
+            group: 命令插件配置
+            order: 11
+      title: 命令插件配置
+      x-philia:
+        title: 命令插件配置
+        group: 命令插件配置
+        order: 10
+      $schema: https://json-schema.org/draft/2020-12/schema
+    yunzai:
+      type: object
+      title: TRSS-Yunzai 连接与托管配置
+      required:
+        - mode
+        - bridge_type
+        - bridge_host
+        - bridge_port
+      properties:
+        mode:
+          type: string
+          enum:
+            - managed
+            - external
+          default: managed
+          title: 运行模式
+          description: managed 由 Philia 自动克隆安装并守护进程；external 连接外部已运行的 Yunzai
+          x-philia:
+            group: TRSS-Yunzai 基础桥接
+            order: 20
+            title: 运行模式
+            widget: select
+            options:
+              - label: 托管模式 (managed) — 自动安装并守护 TRSS-Yunzai
+                value: managed
+              - label: 外部模式 (external) — 连接已运行的 TRSS-Yunzai
+                value: external
+        bridge_type:
+          type: string
+          enum:
+            - Socket
+            - WebSocket
+          default: Socket
+          title: 桥接传输协议
+          x-philia:
+            group: TRSS-Yunzai 基础桥接
+            order: 21
+            title: 桥接传输协议
+            widget: select
+            options:
+              - label: Socket (TCP / 本地套接字)
+                value: Socket
+              - label: WebSocket
+                value: WebSocket
+        bridge_host:
+          type: string
+          default: 127.0.0.1
+          minLength: 1
+          title: 桥接主机地址
+          x-philia:
+            group: TRSS-Yunzai 基础桥接
+            order: 22
+            title: 桥接主机地址
+            widget: text
+        bridge_port:
+          type: integer
+          default: 2537
+          minimum: 1
+          maximum: 65535
+          title: 桥接端口
+          x-philia:
+            group: TRSS-Yunzai 基础桥接
+            order: 23
+            title: 桥接端口
+            widget: port
+        bridge_path:
+          type: string
+          title: 自定义桥接地址覆盖
+          description: 可选覆盖，如 tcp://127.0.0.1:2537、file:///tmp/yunzai.sock 或 ws://127.0.0.1:2537
+          x-philia:
+            group: TRSS-Yunzai 基础桥接
+            omitIfEmpty: true
+            order: 24
+            skipInWizard: true
+            title: 自定义桥接地址覆盖
+            widget: text
+        bridge_token:
+          type: string
+          title: 桥接访问令牌
+          description: 托管模式留空时将自动生成密码学随机令牌并同步至 config/Philia.yaml
+          x-philia:
+            group: TRSS-Yunzai 基础桥接
+            omitIfEmpty: true
+            order: 25
+            secret: true
+            skipInWizard: true
+            title: 桥接访问令牌
+            widget: password
+        masters:
+          type: array
+          items:
+            type: string
+          default: []
+          title: 主人账号列表
+          description: 允许执行 /yunzai 管理指令并同步至 Yunzai config/config/other.yaml
+          x-philia:
+            group: TRSS-Yunzai 基础桥接
+            order: 26
+            title: 主人账号列表
+            widget: tags
+        yunzai_dir:
+          type: string
+          default: Yunzai
+          minLength: 1
+          title: Yunzai 安装目录
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 30
+            title: Yunzai 安装目录
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: text
+        git_source:
+          type: string
+          default: github
+          minLength: 1
+          title: Git 仓库源
+          description: 支持 github / gitee / gitcode 预设或自定义 Git 基础地址（严格单源直连，不跨源静默回退）
+          x-philia:
+            allowCustom: true
+            group: TRSS-Yunzai 托管与自动安装
+            order: 31
+            title: Git 仓库源
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: select
+            options:
+              - label: GitHub (国外推荐)
+                value: github
+              - label: Gitee (国内推荐)
+                value: gitee
+              - label: GitCode
+                value: gitcode
+        yunzai_repo_url:
+          type: string
+          title: 自定义 Yunzai 仓库地址
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            omitIfEmpty: true
+            order: 32
+            skipInWizard: true
+            title: 自定义 Yunzai 仓库地址
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: text
+        bridge_plugin_repo_url:
+          type: string
+          title: 自定义桥接插件仓库地址
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            omitIfEmpty: true
+            order: 33
+            skipInWizard: true
+            title: 自定义桥接插件仓库地址
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: text
+        npm_registry:
+          type: string
+          default: default
+          title: npm 镜像源
+          x-philia:
+            allowCustom: true
+            group: TRSS-Yunzai 托管与自动安装
+            order: 34
+            skipInWizard: true
+            title: npm 镜像源
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: select
+            options:
+              - label: 沿用仓库默认 (.npmrc)
+                value: default
+              - label: npm 官方源 (npmjs.org)
+                value: official
+              - label: npmmirror 镜像
+                value: npmmirror
+              - label: 腾讯云镜像
+                value: tencent
+        pnpm_bin:
+          type: string
+          default: pnpm
+          minLength: 1
+          title: pnpm 可执行文件
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 35
+            skipInWizard: true
+            title: pnpm 可执行文件
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: text
+        node_cmd:
+          type: string
+          title: 自定义启动命令
+          description: 留空时默认使用当前 Node.js 进程执行 app.js
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            omitIfEmpty: true
+            order: 36
+            skipInWizard: true
+            title: 自定义启动命令
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: text
+        server_port:
+          type: integer
+          default: 2536
+          minimum: 1
+          maximum: 65535
+          title: Yunzai HTTP 服务端口
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 37
+            skipInWizard: true
+            title: Yunzai HTTP 服务端口
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: port
+        redis_host:
+          type: string
+          default: 127.0.0.1
+          minLength: 1
+          title: Redis 主机地址
+          x-philia:
+            group: TRSS-Yunzai Redis 配置
+            order: 40
+            skipInWizard: true
+            title: Redis 主机地址
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: text
+        redis_port:
+          type: integer
+          default: 6379
+          minimum: 1
+          maximum: 65535
+          title: Redis 端口
+          x-philia:
+            group: TRSS-Yunzai Redis 配置
+            order: 41
+            skipInWizard: true
+            title: Redis 端口
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: port
+        redis_password:
+          type: string
+          title: Redis 密码
+          x-philia:
+            group: TRSS-Yunzai Redis 配置
+            omitIfEmpty: true
+            order: 42
+            secret: true
+            skipInWizard: true
+            title: Redis 密码
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: password
+        redis_db:
+          type: integer
+          default: 0
+          minimum: 0
+          title: Redis 数据库编号
+          x-philia:
+            group: TRSS-Yunzai Redis 配置
+            order: 43
+            skipInWizard: true
+            title: Redis 数据库编号
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: number
+        redis_path:
+          type: string
+          default: redis-server
+          minLength: 1
+          title: redis-server 可执行路径
+          x-philia:
+            group: TRSS-Yunzai Redis 配置
+            order: 44
+            skipInWizard: true
+            title: redis-server 可执行路径
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: text
+        auto_install:
+          type: boolean
+          default: true
+          title: 启动时自动安装 TRSS-Yunzai
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 45
+            skipInWizard: true
+            title: 启动时自动安装 TRSS-Yunzai
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: checkbox
+        puppeteer_skip_download:
+          type: boolean
+          default: true
+          title: 安装时跳过 Puppeteer 浏览器下载
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 46
+            skipInWizard: true
+            title: 安装时跳过 Puppeteer 浏览器下载
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: checkbox
+        disable_internal_auto_update:
+          type: boolean
+          default: true
+          title: 禁用 Yunzai 内部定时自动更新
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 47
+            skipInWizard: true
+            title: 禁用 Yunzai 内部定时自动更新
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: checkbox
+        startup_timeout_secs:
+          type: integer
+          default: 90
+          minimum: 1
+          title: 启动就绪等待超时（秒）
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 48
+            skipInWizard: true
+            title: 启动就绪等待超时（秒）
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: number
+        preload_plugins:
+          type: array
+          items:
+            type: string
+          default: []
+          title: 预装 Yunzai 插件列表
+          description: 如 miao-plugin、Guoba-Plugin、owner/repo 或完整 Git URL
+          x-philia:
+            group: TRSS-Yunzai 托管与自动安装
+            order: 49
+            skipInWizard: true
+            title: 预装 Yunzai 插件列表
+            when:
+              path: /yunzai/mode
+              equals: managed
+            widget: tags
+      x-philia:
+        group: TRSS-Yunzai 连接与托管配置
+        order: 20
+        title: TRSS-Yunzai 连接与托管配置
+    philia:
+      type: object
+      required:
+        - name
+        - type
+        - role
+      properties:
+        name:
+          type: string
+          minLength: 1
+          default: Philia
+          title: Philia 通信端名称
+          x-philia:
+            title: Philia 通信端名称
+            prompt: "请输入 Philia 通信端名称:"
+            widget: text
+            skipInWizard: true
+            group: Philia RPC 通信
+            order: 50
+        type:
+          anyOf:
+            - type: string
+              const: Socket
+            - type: string
+              const: WebSocket
+          default: Socket
+          title: Philia 协议类型
+          x-philia:
+            title: Philia 协议类型
+            prompt: 请选择 Philia 协议类型
+            widget: select
+            options:
+              - label: Socket
+                value: Socket
+              - label: WebSocket
+                value: WebSocket
+            group: Philia RPC 通信
+            order: 51
+        role:
+          anyOf:
+            - type: string
+              const: Server
+            - type: string
+              const: Client
+          default: Client
+          title: Philia 协议端类型
+          x-philia:
+            title: Philia 协议端类型
+            prompt: 请选择 Philia 协议端类型
+            widget: select
+            options:
+              - label: 服务端
+                value: Server
+              - label: 客户端
+                value: Client
+            group: Philia RPC 通信
+            order: 52
+        path:
+          anyOf:
+            - type: string
+            - type: integer
+              minimum: 1
+              maximum: 65535
+            - type: array
+              items:
+                type: string
+                minLength: 1
+              minItems: 1
+          title: Philia 连接/监听地址
+          x-philia:
+            title: Philia 连接/监听地址
+            group: Philia RPC 通信
+            order: 53
+            variants:
+              - when:
+                  - path: ./type
+                    equals: Socket
+                  - path: ./role
+                    equals: Server
+                schema:
+                  type: string
+                  title: Socket 监听路径
+                  description: 留空默认使用项目目录下的 Philia 套接字，也可填 tcp://host:port
+                  x-philia:
+                    title: Socket 监听路径
+                    prompt: "请输入 Socket 监听路径 (留空默认 Philia):"
+                    placeholder: Philia 或 tcp://127.0.0.1:2536
+                    widget: text
+                    omitIfEmpty: true
+                    skipInWizard: true
+              - when:
+                  - path: ./type
+                    equals: Socket
+                  - path: ./role
+                    equals: Client
+                schema:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                    minLength: 1
+                  title: 连接的 Socket 服务端项目
+                  x-philia:
+                    title: 连接的 Socket 服务端项目
+                    prompt: 请选择项目
+                    widget: multiselect
+                    source: socket-servers-impl
+                    allowCustom: true
+                    customPrompt: "请输入 Philia Socket 服务器地址，多个按半角逗号分隔:"
+                    customSeparator: ","
+                    customTransform: socket-uri
+              - when:
+                  - path: ./type
+                    equals: WebSocket
+                  - path: ./role
+                    equals: Server
+                schema:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                  default: 2536
+                  title: WebSocket 监听端口
+                  x-philia:
+                    title: WebSocket 监听端口
+                    prompt: "请输入 Philia WebSocket 服务器监听端口:"
+                    widget: port
+              - when:
+                  - path: ./type
+                    equals: WebSocket
+                  - path: ./role
+                    equals: Client
+                schema:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                    minLength: 1
+                    format: ws-url
+                  default:
+                    - ws://localhost:2536
+                  title: WebSocket 服务端地址列表
+                  x-philia:
+                    title: WebSocket 服务端地址列表
+                    prompt: "请输入 Philia WebSocket 服务器地址，多个按半角逗号分隔:"
+                    widget: tags
+                    customSeparator: ","
+        http:
+          type: object
+          required:
+            - port
+          properties:
+            port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+              title: HTTP RPC 附加端口
+              x-philia:
+                title: HTTP RPC 附加端口
+                prompt: "请输入 HTTP RPC 监听端口:"
+                widget: port
+            path:
+              type: string
+              title: HTTP 路由前缀
+              x-philia:
+                title: HTTP 路由前缀
+                placeholder: /philia
+                widget: text
+                omitIfEmpty: true
+            access_token:
+              type: string
+              title: HTTP Bearer Token
+              x-philia:
+                title: HTTP Bearer Token
+                widget: password
+                secret: true
+                omitIfEmpty: true
+          title: 附加 HTTP RPC 服务
+          x-philia:
+            title: 附加 HTTP RPC 服务
+            group: Philia RPC 通信
+            skipInWizard: true
+            when:
+              path: ./role
+              equals: Server
+            order: 54
+        opts:
+          type: object
+          patternProperties:
+            ^[\s\S]*$: {}
+          title: 底层连接参数
+          x-philia:
+            title: 底层连接参数
+            widget: hidden
+            readonly: true
+            skipInWizard: true
+        logger:
+          type: object
+          properties:
+            level:
+              anyOf:
+                - type: string
+                  const: ALL
+                - type: string
+                  const: TRACE
+                - type: string
+                  const: DEBUG
+                - type: string
+                  const: INFO
+                - type: string
+                  const: WARN
+                - type: string
+                  const: ERROR
+                - type: string
+                  const: FATAL
+                - type: string
+                  const: MARK
+                - type: string
+                  const: OFF
+              title: 日志等级
+              x-philia:
+                title: 日志等级
+                prompt: 请选择项目日志等级
+                widget: select
+                options:
+                  - label: ALL
+                    value: ALL
+                  - label: TRACE
+                    value: TRACE
+                  - label: DEBUG
+                    value: DEBUG
+                  - label: INFO
+                    value: INFO
+                  - label: WARN
+                    value: WARN
+                  - label: ERROR
+                    value: ERROR
+                  - label: FATAL
+                    value: FATAL
+                  - label: MARK
+                    value: MARK
+                  - label: OFF
+                    value: OFF
+                omitIfEmpty: true
+                group: 日志与管理
+                order: 90
+          title: 日志配置
+          x-philia:
+            title: 日志配置
+            group: 日志与管理
+            skipInWizard: true
+            order: 90
+      title: Philia RPC 通信配置
+      x-philia:
+        title: Philia RPC 通信配置
+        group: Philia RPC 通信
+        order: 50
+      $schema: https://json-schema.org/draft/2020-12/schema
+    logger:
+      type: object
+      properties:
+        level:
+          anyOf:
+            - type: string
+              const: ALL
+            - type: string
+              const: TRACE
+            - type: string
+              const: DEBUG
+            - type: string
+              const: INFO
+            - type: string
+              const: WARN
+            - type: string
+              const: ERROR
+            - type: string
+              const: FATAL
+            - type: string
+              const: MARK
+            - type: string
+              const: OFF
+          title: 日志等级
+          x-philia:
+            title: 日志等级
+            prompt: 请选择项目日志等级
+            widget: select
+            options:
+              - label: ALL
+                value: ALL
+              - label: TRACE
+                value: TRACE
+              - label: DEBUG
+                value: DEBUG
+              - label: INFO
+                value: INFO
+              - label: WARN
+                value: WARN
+              - label: ERROR
+                value: ERROR
+              - label: FATAL
+                value: FATAL
+              - label: MARK
+                value: MARK
+              - label: OFF
+                value: OFF
+            omitIfEmpty: true
+            group: 日志与管理
+            order: 90
+      title: 日志配置
+      x-philia:
+        title: 日志配置
+        group: 日志与管理
+        skipInWizard: true
+        order: 90
+      $schema: https://json-schema.org/draft/2020-12/schema
+  x-philia:
+    title: Philia-App-Yunzai TypeScript 应用插件配置

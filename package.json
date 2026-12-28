@@ -1,0 +1,31 @@
+{
+  "name": "philia-app-yunzai",
+  "version": "0.1.0",
+  "description": "TRSS-Yunzai 自动安装守护与原生协议桥接应用端插件",
+  "license": "LGPL-3.0",
+  "author": "TimeRainStarSky",
+  "type": "module",
+  "scripts": {
+    "lint": "biome check --write src",
+    "compile": "node -e \"fs.rmSync('lib',{recursive:true,force:true})\" && tsc",
+    "minify": "minify lib",
+    "build": "pnpm lint && pnpm compile && pnpm minify",
+    "export-schema": "node scripts/export-schema.mjs --check",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "philia": "workspace:^",
+    "ulid": "^3.0.2",
+    "yaml": "^2.9.1"
+  },
+  "imports": {
+    "#*": "./lib/*/index.js",
+    "#*.js": "./lib/*.js"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./*": "./lib/*/index.js",
+    "./*.js": "./lib/*.js",
+    "./package.json": "./package.json"
+  }
+}
