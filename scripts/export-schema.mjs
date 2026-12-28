@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import YAML from "yaml"
-import { Project } from "../lib/app.js"
+import { DEFAULT_PLUGIN_NAME, Project } from "../lib/app.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, "..")
@@ -13,13 +13,15 @@ const mode = process.argv.includes("--sync") ? "sync" : "check"
 const raw = fs.readFileSync(ymlPath, "utf8")
 const headerLine = "# yaml-language-server: $schema=https://p.trss.me/schema/philia-manifest.schema.json\n"
 const manifest = YAML.parse(raw)
-const generatedSchema = Project.getConfigSchema("Yunzai")
+const generatedSchema = Project.getConfigSchema(DEFAULT_PLUGIN_NAME)
 
 if (mode === "sync") {
   manifest.schema = generatedSchema
   const body = YAML.stringify(manifest, { lineWidth: 0 })
   fs.writeFileSync(ymlPath, `${headerLine}${body}`, "utf8")
-  console.log(`Synced schema in ${path.relative(rootDir, ymlPath)} from Project.getConfigSchema("Yunzai")`)
+  console.log(
+    `Synced schema in ${path.relative(rootDir, ymlPath)} from Project.getConfigSchema("${DEFAULT_PLUGIN_NAME}")`,
+  )
 } else {
   for (const requiredKey of ["name", "type", "role", "runtime", "entry", "schema"]) {
     assert.ok(manifest?.[requiredKey], `philia.yml missing required field: ${requiredKey}`)

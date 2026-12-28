@@ -2,7 +2,7 @@ import net from "node:net"
 import type { Context } from "philia/plugin/context.js"
 import type * as Philia from "philia/protocol/type"
 
-type CrossLangGroupEvent = Partial<Philia.Event.GroupMessage> & {
+export type CrossLangGroupEvent = Partial<Philia.Event.GroupMessage> & {
   user?: Partial<Philia.Event.GroupMessage["user"]> | null
   member?: Partial<Philia.Contact.GroupMember> | null
 }

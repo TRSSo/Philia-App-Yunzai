@@ -145,12 +145,31 @@ export function resolveConnectHost(host: string): string {
   return trimmed
 }
 
-function formatHostForUrl(host: string): string {
+function formatConnectHostForUrl(host: string): string {
   const resolved = resolveConnectHost(host)
   if (resolved.includes(":") && !resolved.startsWith("[")) {
     return `[${resolved}]`
   }
   return resolved
+}
+
+function resolveBindHost(host: string): string {
+  const trimmed = (host || "").trim()
+  const lower = trimmed.toLowerCase()
+  if (!trimmed) return "127.0.0.1"
+  if (lower === "all") return "0.0.0.0"
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    return trimmed.slice(1, -1)
+  }
+  return trimmed
+}
+
+function formatBindHostForUrl(host: string): string {
+  const bindHost = resolveBindHost(host)
+  if (bindHost.includes(":") && !bindHost.startsWith("[")) {
+    return `[${bindHost}]`
+  }
+  return bindHost
 }
 
 /**
@@ -162,22 +181,25 @@ export function resolveBridgeEndpoints(cfg: YunzaiConfig): {
   wsBindHost?: string
 } {
   const custom = cfg.bridge_path?.trim()
-  const host = formatHostForUrl(cfg.bridge_host)
+  const connectHost = formatConnectHostForUrl(cfg.bridge_host)
+  const bindHostUrl = formatBindHostForUrl(cfg.bridge_host)
+  const bindHostRaw = resolveBindHost(cfg.bridge_host)
 
   if (cfg.bridge_type === "WebSocket") {
     if (custom) {
       const parsed = new URL(custom)
       const port = parsed.port ? Number(parsed.port) : cfg.bridge_port
+      const customHost = parsed.hostname.replace(/^\[|\]$/g, "")
       return {
         clientTarget: custom,
         serverListenPath: port,
-        wsBindHost: parsed.hostname || resolveConnectHost(cfg.bridge_host),
+        wsBindHost: customHost || bindHostRaw,
       }
     }
     return {
-      clientTarget: `ws://${host}:${cfg.bridge_port}`,
+      clientTarget: `ws://${connectHost}:${cfg.bridge_port}`,
       serverListenPath: cfg.bridge_port,
-      wsBindHost: resolveConnectHost(cfg.bridge_host),
+      wsBindHost: bindHostRaw,
     }
   }
 
@@ -196,10 +218,9 @@ export function resolveBridgeEndpoints(cfg: YunzaiConfig): {
     }
   }
 
-  const tcpAddr = `tcp://${host}:${cfg.bridge_port}`
   return {
-    clientTarget: tcpAddr,
-    serverListenPath: tcpAddr,
+    clientTarget: `tcp://${connectHost}:${cfg.bridge_port}`,
+    serverListenPath: `tcp://${bindHostUrl}:${cfg.bridge_port}`,
   }
 }
 

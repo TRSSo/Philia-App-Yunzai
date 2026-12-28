@@ -1,10 +1,12 @@
 export { adminPlugin } from "./app/admin.js"
 export { bridgePlugin } from "./app/bridge-plugin.js"
-export { type IConfig, Project } from "./app.js"
+export { DEFAULT_PLUGIN_NAME, type IConfig, Project } from "./app.js"
 export {
+  BotBridgeSession,
   type BotBridgeSessionInfo,
   type BridgeMetrics,
   type BridgeSnapshot,
+  type BridgeTuning,
   YunzaiBridge,
 } from "./bridge.js"
 export {
@@ -41,6 +43,7 @@ export {
   YunzaiSupervisor,
 } from "./supervisor.js"
 export {
+  type CrossLangGroupEvent,
   extractMessageText,
   hasAdminPermission,
   PROTECTED_YUNZAI_PLUGINS,

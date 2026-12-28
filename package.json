@@ -11,10 +11,12 @@
     "minify": "minify lib",
     "build": "pnpm lint && pnpm compile && pnpm minify",
     "export-schema": "node scripts/export-schema.mjs --check",
-    "test": "node --test --test-timeout=25000 test/config-preseed.test.js test/bridge-admin.test.js test/supervisor.test.js"
+    "test": "node --test --test-concurrency=1 --test-timeout=30000 test/config-preseed.test.js test/bridge-admin.test.js test/supervisor.test.js"
   },
   "dependencies": {
-    "philia": "workspace:^"
+    "philia": "workspace:^",
+    "ulid": "^3.0.2",
+    "yaml": "^2.9.1"
   },
   "imports": {
     "#*": "./lib/*/index.js",

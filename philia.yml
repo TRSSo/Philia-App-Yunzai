@@ -12,7 +12,7 @@ description: TRSS-Yunzai 自动安装、进程守护与原生 Philia 协议桥�
 schema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object
-  title: Yunzai TypeScript 应用插件配置
+  title: Philia-App-Yunzai TypeScript 应用插件配置
   required:
     - id
     - name
@@ -34,7 +34,7 @@ schema:
     name:
       type: string
       minLength: 1
-      default: Yunzai
+      default: Philia-App-Yunzai
       title: 应用插件名称
       x-philia:
         order: 2
@@ -43,7 +43,7 @@ schema:
         title: 应用插件名称
     plugin:
       type: string
-      default: philia-app-yunzai
+      default: Philia-App-Yunzai
       title: 绑定 TypeScript 插件目录名
       x-philia:
         omitIfEmpty: true
@@ -769,4 +769,4 @@ schema:
         order: 90
       $schema: https://json-schema.org/draft/2020-12/schema
   x-philia:
-    title: Yunzai TypeScript 应用插件配置
+    title: Philia-App-Yunzai TypeScript 应用插件配置
