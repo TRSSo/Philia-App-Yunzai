@@ -135,7 +135,7 @@ export function redactEndpoint(endpoint: string, secret?: string): string {
   return out
 }
 
-/** 判断消息触发者是否具备管理权限（主人列表、Philia 权限配置或群主/管理员） */
+/** 判断消息触发者是否具备宿主管理权限（仅允许配置的主人列表及 Philia owners/admins） */
 export function hasAdminPermission(
   ctx: Context<Philia.Event.Message>,
   masters: readonly string[] = [],
@@ -147,11 +147,7 @@ export function hasAdminPermission(
   if (masters.map(s => s.trim()).includes(uid)) return true
   if (perm?.owners?.map(String).includes(uid)) return true
   if (perm?.admins?.map(String).includes(uid)) return true
-
-  const userRole = (ctx.event.user as { role?: string } | undefined)?.role
-  const memberRole = (ctx.event as { member?: { role?: string } }).member?.role
-  const role = userRole || memberRole
-  return role === "owner" || role === "admin"
+  return false
 }
 
 /** 探测 TCP 端口连通性 */

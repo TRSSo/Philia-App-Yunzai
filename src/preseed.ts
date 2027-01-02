@@ -9,34 +9,148 @@ export const BRIDGE_CONNECTION_NAME = "Philia-App-Yunzai"
 
 let atomicSeq = 0
 
-/** 原子写入文件（先写临时文件再 rename，兼容 Windows 覆盖） */
-export async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+export interface AtomicFsImpl {
+  mkdir(dir: string, options: { recursive: true }): Promise<unknown>
+  writeFile(
+    filePath: string,
+    data: string,
+    options?: { encoding?: BufferEncoding; mode?: number },
+  ): Promise<void>
+  open?(
+    filePath: string,
+    flags: string,
+    mode?: number,
+  ): Promise<{
+    writeFile(data: string, encoding: BufferEncoding): Promise<void>
+    sync(): Promise<void>
+    close(): Promise<void>
+  }>
+  rename(oldPath: string, newPath: string): Promise<void>
+  rm(filePath: string, options?: { force?: boolean }): Promise<void>
+  access?(filePath: string): Promise<void>
+}
+
+export interface WriteFileAtomicOptions {
+  platform?: NodeJS.Platform
+  fsImpl?: AtomicFsImpl
+  mode?: number
+}
+
+const WIN32_REPLACE_ERR_CODES = new Set(["EEXIST", "EPERM", "EACCES"])
+
+/** 原子写入文件（先写临时文件并刷盘再 rename，Windows 覆盖失败时先备份再替换并在失败后回滚） */
+export async function writeFileAtomic(
+  filePath: string,
+  content: string,
+  opts?: WriteFileAtomicOptions,
+): Promise<void> {
+  const platform = opts?.platform ?? process.platform
+  const fsImpl: AtomicFsImpl = opts?.fsImpl ?? fs
+  const mode = opts?.mode ?? 0o600
   const dir = path.dirname(filePath)
-  await fs.mkdir(dir, { recursive: true })
-  const tmpPath = `${filePath}.tmp.${process.pid}.${++atomicSeq}`
-  await fs.writeFile(tmpPath, content, "utf8")
-  try {
-    await fs.rename(tmpPath, filePath)
-  } catch (err) {
-    if (process.platform === "win32") {
-      await fs.rm(filePath, { force: true })
-      await fs.rename(tmpPath, filePath)
-    } else {
-      await fs.rm(tmpPath, { force: true }).catch(() => {})
-      throw err
+  await fsImpl.mkdir(dir, { recursive: true })
+  const seq = ++atomicSeq
+  const tmpPath = `${filePath}.tmp.${process.pid}.${seq}`
+  if (typeof fsImpl.open === "function") {
+    const handle = await fsImpl.open(tmpPath, "w", mode)
+    try {
+      await handle.writeFile(content, "utf8")
+      await handle.sync()
+    } finally {
+      await handle.close()
     }
+  } else {
+    await fsImpl.writeFile(tmpPath, content, { encoding: "utf8", mode })
+  }
+
+  try {
+    await fsImpl.rename(tmpPath, filePath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (platform === "win32" && code && WIN32_REPLACE_ERR_CODES.has(code)) {
+      const backupPath = `${filePath}.bak.${process.pid}.${seq}`
+      let movedToBackup = false
+      let targetExists = false
+      if (typeof fsImpl.access === "function") {
+        try {
+          await fsImpl.access(filePath)
+          targetExists = true
+        } catch (accessErr) {
+          if ((accessErr as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+            targetExists = true
+          }
+        }
+      } else {
+        targetExists = true
+      }
+
+      if (targetExists) {
+        try {
+          await fsImpl.rename(filePath, backupPath)
+          movedToBackup = true
+        } catch (backupErr) {
+          if ((backupErr as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+            await fsImpl.rm(tmpPath, { force: true }).catch(() => {})
+            throw backupErr
+          }
+        }
+      }
+
+      try {
+        await fsImpl.rename(tmpPath, filePath)
+      } catch (replaceErr) {
+        if (movedToBackup) {
+          await fsImpl.rename(backupPath, filePath).catch(() => {})
+        }
+        await fsImpl.rm(tmpPath, { force: true }).catch(() => {})
+        throw replaceErr
+      }
+
+      if (movedToBackup) {
+        await fsImpl.rm(backupPath, { force: true }).catch(() => {})
+      }
+      return
+    }
+
+    await fsImpl.rm(tmpPath, { force: true }).catch(() => {})
+    throw err
   }
 }
 
-async function readYamlObject(filePath: string): Promise<Record<string, unknown>> {
+/** 读取并校验 YAML 映射对象；仅文件不存在或内容为空时返回 {}，其他错误直接抛出以避免覆盖用户配置 */
+export async function readYamlObject(filePath: string): Promise<Record<string, unknown>> {
+  let raw: string
   try {
-    const raw = await fs.readFile(filePath, "utf8")
-    const parsed = YAML.parse(raw)
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
+    raw = await fs.readFile(filePath, "utf8")
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return {}
     }
-  } catch {}
-  return {}
+    const reason = err instanceof Error ? err.message : String(err)
+    throw new Error(`读取 YAML 配置失败 (${filePath}): ${reason}`, { cause: err })
+  }
+
+  if (raw.trim() === "") {
+    return {}
+  }
+
+  let parsed: unknown
+  try {
+    parsed = YAML.parse(raw)
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    throw new Error(`解析 YAML 配置失败 (${filePath}): ${reason}`, { cause: err })
+  }
+
+  if (parsed == null) {
+    return {}
+  }
+  if (typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(
+      `YAML 配置根节点必须为对象 (${filePath})，实际类型为 ${Array.isArray(parsed) ? "array" : typeof parsed}`,
+    )
+  }
+  return parsed as Record<string, unknown>
 }
 
 /** 定位当前宿主 Philia 根目录，用于为 plugins/Philia-Plugin 配置 link: 依赖 */

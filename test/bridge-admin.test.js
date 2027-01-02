@@ -372,6 +372,29 @@ test("adminPlugin enforces permissions and manages plugins safely via createTest
     assert.equal(host.sentMessages.length, 1)
     assert.match(String(host.sentMessages[0].raw.data), /权限不足/)
 
+    // 1b. Group owner / group admin without host master/owner/admin config must also be rejected
+    await host.sendMessage({
+      scene: "group",
+      userId: "54321",
+      userName: "GroupAdmin",
+      groupId: "90001",
+      role: "admin",
+      text: "/yunzai install sample-plugin",
+    })
+    assert.equal(host.sentMessages.length, 2)
+    assert.match(String(host.sentMessages[1].raw.data), /权限不足/)
+
+    await host.sendMessage({
+      scene: "group",
+      userId: "65432",
+      userName: "GroupOwner",
+      groupId: "90001",
+      role: "owner",
+      text: "/yunzai stop",
+    })
+    assert.equal(host.sentMessages.length, 3)
+    assert.match(String(host.sentMessages[2].raw.data), /权限不足/)
+
     // 2. Master user can query status (including lastError when recorded), list plugins, and remove unprotected plugin
     supervisor.failWithError(new Error("模拟安装网络超时"))
     await host.sendMessage({
@@ -380,8 +403,8 @@ test("adminPlugin enforces permissions and manages plugins safely via createTest
       userName: "MasterUser",
       text: "/yunzai status",
     })
-    assert.equal(host.sentMessages.length, 2)
-    assert.match(String(host.sentMessages[1].raw.data), /最近错误: 模拟安装网络超时/)
+    assert.equal(host.sentMessages.length, 4)
+    assert.match(String(host.sentMessages[3].raw.data), /最近错误: 模拟安装网络超时/)
 
     await host.sendMessage({
       scene: "user",
@@ -389,9 +412,9 @@ test("adminPlugin enforces permissions and manages plugins safely via createTest
       userName: "MasterUser",
       text: "/云崽 插件",
     })
-    assert.equal(host.sentMessages.length, 3)
-    assert.match(String(host.sentMessages[2].raw.data), /demo-plugin/)
-    assert.match(String(host.sentMessages[2].raw.data), /Philia-Plugin/)
+    assert.equal(host.sentMessages.length, 5)
+    assert.match(String(host.sentMessages[4].raw.data), /demo-plugin/)
+    assert.match(String(host.sentMessages[4].raw.data), /Philia-Plugin/)
 
     await host.sendMessage({
       scene: "user",
@@ -399,8 +422,8 @@ test("adminPlugin enforces permissions and manages plugins safely via createTest
       userName: "MasterUser",
       text: "/yunzai remove Philia-Plugin",
     })
-    assert.equal(host.sentMessages.length, 4)
-    assert.match(String(host.sentMessages[3].raw.data), /受保护/)
+    assert.equal(host.sentMessages.length, 6)
+    assert.match(String(host.sentMessages[5].raw.data), /受保护/)
 
     await host.sendMessage({
       scene: "user",
@@ -408,8 +431,8 @@ test("adminPlugin enforces permissions and manages plugins safely via createTest
       userName: "MasterUser",
       text: "/yunzai remove demo-plugin",
     })
-    assert.equal(host.sentMessages.length, 5)
-    assert.match(String(host.sentMessages[4].raw.data), /已移除 Yunzai 插件: demo-plugin/)
+    assert.equal(host.sentMessages.length, 7)
+    assert.match(String(host.sentMessages[6].raw.data), /已移除 Yunzai 插件: demo-plugin/)
   } finally {
     await bridge.stop()
     await supervisor.stop()

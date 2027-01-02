@@ -28,11 +28,14 @@ export {
   type YunzaiMode,
 } from "./config.js"
 export {
+  type AtomicFsImpl,
   BRIDGE_CONNECTION_NAME,
   linkPhiliaIntoBridgePlugin,
   type PreseedResult,
   preseedYunzaiConfigs,
+  readYamlObject,
   resolveHostPhiliaRoot,
+  type WriteFileAtomicOptions,
   writeFileAtomic,
 } from "./preseed.js"
 export {

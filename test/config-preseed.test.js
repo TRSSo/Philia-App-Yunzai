@@ -10,6 +10,7 @@ import {
   linkPhiliaIntoBridgePlugin,
   Project,
   preseedYunzaiConfigs,
+  readYamlObject,
   redactEndpoint,
   resolveBridgeEndpoints,
   resolveBridgePluginRepoUrl,
@@ -21,6 +22,7 @@ import {
   stripAnsi,
   validatePluginName,
   validateYunzaiConfig,
+  writeFileAtomic,
 } from "../lib/index.js"
 
 test("Project.getConfigSchema produces valid Draft 2020-12 schema matching philia.yml and adapts plugin key to directory name", async () => {
@@ -205,3 +207,127 @@ test("preseedYunzaiConfigs & linkPhiliaIntoBridgePlugin preserve existing user k
     await fs.rm(root, { recursive: true, force: true }).catch(() => {})
   }
 })
+
+test("readYamlObject throws on corrupted YAML, non-object roots, and non-ENOENT IO errors without overwriting configs", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "philia-yunzai-strict-yaml-"))
+  try {
+    const missing = path.join(root, "does-not-exist.yaml")
+    assert.deepEqual(await readYamlObject(missing), {})
+
+    const emptyFile = path.join(root, "empty.yaml")
+    await fs.writeFile(emptyFile, "   \n# comment only\n", "utf8")
+    assert.deepEqual(await readYamlObject(emptyFile), {})
+
+    const corruptFile = path.join(root, "corrupt.yaml")
+    await fs.writeFile(corruptFile, "server:\n  port: [unclosed", "utf8")
+    await assert.rejects(() => readYamlObject(corruptFile), /解析 YAML 配置失败/)
+
+    const arrayFile = path.join(root, "array.yaml")
+    await fs.writeFile(arrayFile, "- item1\n- item2\n", "utf8")
+    await assert.rejects(() => readYamlObject(arrayFile), /根节点必须为对象/)
+
+    // Directory triggers EISDIR on readFile
+    const dirPath = path.join(root, "is-a-dir.yaml")
+    await fs.mkdir(dirPath)
+    await assert.rejects(() => readYamlObject(dirPath), /读取 YAML 配置失败/)
+
+    // preseedYunzaiConfigs aborts before writing when an existing config is corrupted
+    const activeCfgDir = path.join(root, "config", "config")
+    await fs.mkdir(activeCfgDir, { recursive: true })
+    const serverPath = path.join(activeCfgDir, "server.yaml")
+    const brokenContent = "auth:\n  Authorization: Bearer keep-me\n  broken: [1, 2\n"
+    await fs.writeFile(serverPath, brokenContent, "utf8")
+    const cfg = validateYunzaiConfig(
+      { mode: "managed", yunzai_dir: root, server_port: 2536, bridge_port: 2541 },
+      root,
+    )
+    await assert.rejects(() => preseedYunzaiConfigs(root, cfg), /解析 YAML 配置失败/)
+    assert.equal(await fs.readFile(serverPath, "utf8"), brokenContent)
+
+    // Valid server.yaml preserves auth and custom keys when port is updated
+    await fs.writeFile(
+      serverPath,
+      YAML.stringify({
+        port: 9999,
+        auth: { Authorization: "Bearer custom-secret" },
+        customOption: "preserve-me",
+      }),
+      "utf8",
+    )
+    const res = await preseedYunzaiConfigs(root, cfg)
+    assert.deepEqual(res.serverAuth, { Authorization: "Bearer custom-secret" })
+    const updatedServer = YAML.parse(await fs.readFile(serverPath, "utf8"))
+    assert.equal(updatedServer.port, 2536)
+    assert.deepEqual(updatedServer.auth, { Authorization: "Bearer custom-secret" })
+    assert.equal(updatedServer.customOption, "preserve-me")
+  } finally {
+    await fs.rm(root, { recursive: true, force: true }).catch(() => {})
+  }
+})
+
+test("writeFileAtomic simulates win32 rename failure and rolls back backup leaving original file intact", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "philia-yunzai-atomic-"))
+  try {
+    const target = path.join(root, "config.yaml")
+    await fs.writeFile(target, "original: true\n", "utf8")
+
+    // Case 1: rename(tmp -> target) fails with EPERM, then backup succeeds, then rename(tmp -> target) fails again -> rollback restores original
+    let renameCalls = 0
+    const rollbackFs = {
+      mkdir: fs.mkdir.bind(fs),
+      writeFile: fs.writeFile.bind(fs),
+      open: fs.open.bind(fs),
+      rm: fs.rm.bind(fs),
+      access: fs.access.bind(fs),
+      async rename(oldPath, newPath) {
+        renameCalls++
+        if (renameCalls === 1 && newPath === target) {
+          const err = new Error("EPERM initial replace")
+          err.code = "EPERM"
+          throw err
+        }
+        if (renameCalls === 2 && oldPath === target && newPath.includes(".bak.")) {
+          return fs.rename(oldPath, newPath)
+        }
+        if (renameCalls === 3 && newPath === target) {
+          const err = new Error("EACCES second replace failed")
+          err.code = "EACCES"
+          throw err
+        }
+        return fs.rename(oldPath, newPath)
+      },
+    }
+
+    await assert.rejects(
+      () => writeFileAtomic(target, "updated: false\n", { platform: "win32", fsImpl: rollbackFs }),
+      /second replace failed/,
+    )
+    assert.equal(await fs.readFile(target, "utf8"), "original: true\n")
+    const entriesAfterRollback = await fs.readdir(root)
+    assert.deepEqual(entriesAfterRollback, ["config.yaml"])
+
+    // Case 2: backup move itself fails (file locked) -> original stays untouched, tmp cleaned up
+    const lockedFs = {
+      mkdir: fs.mkdir.bind(fs),
+      writeFile: fs.writeFile.bind(fs),
+      open: fs.open.bind(fs),
+      rm: fs.rm.bind(fs),
+      access: fs.access.bind(fs),
+      async rename(oldPath, newPath) {
+        const err = new Error(oldPath === target ? "EACCES file locked" : "EPERM exists")
+        err.code = oldPath === target ? "EACCES" : "EPERM"
+        throw err
+      },
+    }
+
+    await assert.rejects(
+      () => writeFileAtomic(target, "never-written: true\n", { platform: "win32", fsImpl: lockedFs }),
+      /file locked/,
+    )
+    assert.equal(await fs.readFile(target, "utf8"), "original: true\n")
+    assert.deepEqual(await fs.readdir(root), ["config.yaml"])
+  } finally {
+    await fs.rm(root, { recursive: true, force: true }).catch(() => {})
+  }
+})
+
